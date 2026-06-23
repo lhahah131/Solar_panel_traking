@@ -13,7 +13,6 @@ class LdrCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final ext = Theme.of(context).extension<AppThemeExtension>()!;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Consumer<SensorProvider>(
       builder: (context, provider, child) {

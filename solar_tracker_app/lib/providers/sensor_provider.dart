@@ -8,9 +8,66 @@ import '../utils/constants.dart';
 
 enum ConnectionStatus { disconnected, connecting, connected, simulating }
 
+// ──────────────────────────────────────────────────────────────────────────────
+// Control Performance Metrics model
+// ──────────────────────────────────────────────────────────────────────────────
+class PerformanceMetrics {
+  final double riseTime;       // seconds to go from 10% to 90% of target
+  final double settlingTime;   // seconds to stay within ±5% of target
+  final double overshoot;      // percentage above target
+  final double steadyStateError;
+  final double maxError;
+  final double minError;
+
+  const PerformanceMetrics({
+    this.riseTime = 0.0,
+    this.settlingTime = 0.0,
+    this.overshoot = 0.0,
+    this.steadyStateError = 0.0,
+    this.maxError = 0.0,
+    this.minError = 0.0,
+  });
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// CSV Log Entry
+// ──────────────────────────────────────────────────────────────────────────────
+class LogEntry {
+  final DateTime timestamp;
+  final double errorH;
+  final double errorV;
+  final double servoH;
+  final double servoV;
+  final double kp;
+  final double ki;
+  final double kd;
+
+  const LogEntry({
+    required this.timestamp,
+    required this.errorH,
+    required this.errorV,
+    required this.servoH,
+    required this.servoV,
+    required this.kp,
+    required this.ki,
+    required this.kd,
+  });
+
+  String toCsvRow() {
+    return '${timestamp.toIso8601String()},$errorH,$errorV,$servoH,$servoV,$kp,$ki,$kd';
+  }
+
+  static String csvHeader() {
+    return 'timestamp,errorH,errorV,servoH,servoV,kp,ki,kd';
+  }
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// SensorProvider — main state hub
+// ──────────────────────────────────────────────────────────────────────────────
 class SensorProvider with ChangeNotifier {
   final EspService _espService = EspService();
-  
+
   // Connection states
   ConnectionStatus _status = ConnectionStatus.disconnected;
   String _espIp = AppConstants.defaultEspIp;
@@ -19,7 +76,12 @@ class SensorProvider with ChangeNotifier {
 
   // Data states
   SensorModel _currentData = SensorModel.initial();
+
+  // 100-point history buffer for PID Analysis charts
+  static const int maxHistory = 100;
   final List<SensorModel> _history = [];
+  final List<DateTime> _historyTimestamps = [];
+
   bool _isTracking = true;
 
   // Simulation variables
@@ -31,28 +93,39 @@ class SensorProvider with ChangeNotifier {
   // Stream subscription
   StreamSubscription? _wsSubscription;
 
-  // Getters
+  // Performance Metrics (computed live from history)
+  PerformanceMetrics _metricsH = const PerformanceMetrics();
+  PerformanceMetrics _metricsV = const PerformanceMetrics();
+
+  // CSV Recording
+  bool _isRecording = false;
+  final List<LogEntry> _logEntries = [];
+
+  // ── Getters ──────────────────────────────────────────────────────────────────
   ConnectionStatus get status => _status;
   String get espIp => _espIp;
   String get wsPort => _wsPort;
   String get errorMessage => _errorMessage;
   SensorModel get currentData => _currentData;
-  List<SensorModel> get history => _history;
+  List<SensorModel> get history => List.unmodifiable(_history);
+  List<DateTime> get historyTimestamps => List.unmodifiable(_historyTimestamps);
   bool get isTracking => _isTracking;
+  PerformanceMetrics get metricsH => _metricsH;
+  PerformanceMetrics get metricsV => _metricsV;
+  bool get isRecording => _isRecording;
+  List<LogEntry> get logEntries => List.unmodifiable(_logEntries);
 
-  // Update ESP IP & WebSocket Port
+  // ── Connection Settings ───────────────────────────────────────────────────────
   void updateConnectionSettings(String ip, String wsPort) {
     _espIp = ip;
     _wsPort = wsPort;
     notifyListeners();
   }
 
-  // Connect to ESP32 Websocket
+  // ── Connect to ESP32 WebSocket ────────────────────────────────────────────────
   void connect() {
-    if (_status == ConnectionStatus.simulating) {
-      stopSimulation();
-    }
-    
+    if (_status == ConnectionStatus.simulating) stopSimulation();
+
     _status = ConnectionStatus.connecting;
     _errorMessage = '';
     notifyListeners();
@@ -68,15 +141,10 @@ class SensorProvider with ChangeNotifier {
           _errorMessage = '';
           _parseAndAddData(data.toString());
         },
-        onError: (err) {
-          _handleDisconnect('Connection error: $err');
-        },
-        onDone: () {
-          _handleDisconnect('Connection closed by ESP32.');
-        },
+        onError: (err) => _handleDisconnect('Connection error: $err'),
+        onDone: () => _handleDisconnect('Connection closed by ESP32.'),
       );
 
-      // Timeout safety for connecting state
       Future.delayed(const Duration(seconds: 4), () {
         if (_status == ConnectionStatus.connecting) {
           _handleDisconnect('Connection timeout. Check IP address.');
@@ -87,7 +155,6 @@ class SensorProvider with ChangeNotifier {
     }
   }
 
-  // Disconnect from ESP32
   void disconnect() {
     _espService.disconnectWebSocket();
     _wsSubscription?.cancel();
@@ -95,7 +162,6 @@ class SensorProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  // Handle Disconnect state
   void _handleDisconnect(String message) {
     _espService.disconnectWebSocket();
     _wsSubscription?.cancel();
@@ -104,37 +170,154 @@ class SensorProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  // Parse websocket payload
+  // ── Parse Incoming WebSocket Data ─────────────────────────────────────────────
   void _parseAndAddData(String jsonString) {
-    // Tampilkan pengiriman data yang diterima dari ESP32 di konsol run
-    debugPrint("WS Received: $jsonString");
+    debugPrint('WS Received: $jsonString');
     try {
       final Map<String, dynamic> parsed = json.decode(jsonString);
       final newData = SensorModel.fromJson(parsed);
       _updateCurrentData(newData);
     } catch (e) {
-      debugPrint("WS Parse Error: $e");
+      debugPrint('WS Parse Error: $e');
     }
   }
 
-  // Update current telemetry and history
+  // ── Update History Buffer & Compute Metrics ────────────────────────────────────
   void _updateCurrentData(SensorModel newData) {
     _currentData = newData;
-    _history.add(_currentData);
-    if (_history.length > 30) {
+    final now = DateTime.now();
+
+    _history.add(newData);
+    _historyTimestamps.add(now);
+
+    // Enforce max 100 points
+    if (_history.length > maxHistory) {
       _history.removeAt(0);
+      _historyTimestamps.removeAt(0);
     }
+
+    // Compute performance metrics live
+    _metricsH = _computeMetrics(
+      errors: _history.map((s) => s.lastErrorX).toList(),
+    );
+    _metricsV = _computeMetrics(
+      errors: _history.map((s) => s.lastErrorY).toList(),
+    );
+
+    // CSV recording
+    if (_isRecording) {
+      _logEntries.add(LogEntry(
+        timestamp: now,
+        errorH: newData.lastErrorX,
+        errorV: newData.lastErrorY,
+        servoH: newData.servoX,
+        servoV: newData.servoY,
+        kp: newData.kpH,
+        ki: newData.kiH,
+        kd: newData.kdH,
+      ));
+    }
+
     notifyListeners();
   }
 
-  // Toggle Tracking (Start/Stop)
+  // ── Performance Metrics Calculator ────────────────────────────────────────────
+  PerformanceMetrics _computeMetrics({required List<double> errors}) {
+    if (errors.isEmpty) return const PerformanceMetrics();
+
+    final double maxErr = errors.reduce(max);
+    final double minErr = errors.reduce(min);
+
+    // Steady state error: average of last 10% of history
+    final int sWindow = max(1, (errors.length * 0.1).toInt());
+    final List<double> tail = errors.sublist(errors.length - sWindow);
+    final double steadyStateError = tail.reduce((a, b) => a + b) / tail.length;
+
+    // Overshoot: how much the error exceeded 10% of its initial value
+    double overshoot = 0.0;
+    if (errors.isNotEmpty) {
+      final double initialErr = errors.first.abs();
+      if (initialErr > 0) {
+        overshoot = ((maxErr.abs() - initialErr) / initialErr * 100.0)
+            .clamp(0.0, double.infinity);
+      }
+    }
+
+    // Rise Time: first index where |error| drops below 10% of initial
+    double riseTime = 0.0;
+    if (errors.length > 2) {
+      final double threshold = errors.first.abs() * 0.1;
+      final int idx = errors.indexWhere((e) => e.abs() <= threshold);
+      if (idx != -1) {
+        // Each sample = 250ms
+        riseTime = idx * 0.25;
+      }
+    }
+
+    // Settling Time: last index where |error| > 5% of initial
+    double settlingTime = 0.0;
+    if (errors.isNotEmpty) {
+      final double band = errors.first.abs() * 0.05;
+      int lastUnsettled = 0;
+      for (int i = 0; i < errors.length; i++) {
+        if (errors[i].abs() > band) lastUnsettled = i;
+      }
+      settlingTime = lastUnsettled * 0.25;
+    }
+
+    return PerformanceMetrics(
+      riseTime: riseTime,
+      settlingTime: settlingTime,
+      overshoot: overshoot,
+      steadyStateError: steadyStateError.abs(),
+      maxError: maxErr,
+      minError: minErr,
+    );
+  }
+
+  // ── CSV Recording ─────────────────────────────────────────────────────────────
+  void startRecording() {
+    _logEntries.clear();
+    _isRecording = true;
+    notifyListeners();
+  }
+
+  void stopRecording() {
+    _isRecording = false;
+    notifyListeners();
+  }
+
+  void clearRecording() {
+    _logEntries.clear();
+    _isRecording = false;
+    notifyListeners();
+  }
+
+  String buildCsv() {
+    final buffer = StringBuffer();
+    buffer.writeln(LogEntry.csvHeader());
+    for (final entry in _logEntries) {
+      buffer.writeln(entry.toCsvRow());
+    }
+    return buffer.toString();
+  }
+
+  // ── Clear Chart History ────────────────────────────────────────────────────────
+  void clearHistory() {
+    _history.clear();
+    _historyTimestamps.clear();
+    _metricsH = const PerformanceMetrics();
+    _metricsV = const PerformanceMetrics();
+    notifyListeners();
+  }
+
+  // ── Control Modes ─────────────────────────────────────────────────────────────
   Future<void> toggleTracking() async {
     if (_status == ConnectionStatus.simulating) {
       _isTracking = !_isTracking;
       notifyListeners();
       return;
     }
-
     final success = await _espService.toggleTracking(_espIp, !_isTracking);
     if (success) {
       _isTracking = !_isTracking;
@@ -142,14 +325,12 @@ class SensorProvider with ChangeNotifier {
     }
   }
 
-  // Set Control Mode
   Future<void> setMode(String newMode) async {
     if (_status == ConnectionStatus.simulating) {
       _currentData = _currentData.copyWith(mode: newMode);
       notifyListeners();
       return;
     }
-
     final success = await _espService.setMode(_espIp, newMode);
     if (success) {
       _currentData = _currentData.copyWith(mode: newMode);
@@ -157,52 +338,107 @@ class SensorProvider with ChangeNotifier {
     }
   }
 
-  // Update PID Configuration
-  Future<bool> updatePid(double kp, double ki, double kd) async {
+  // ── PID Configuration ─────────────────────────────────────────────────────────
+  Future<bool> updatePid(String axis, double kp, double ki, double kd) async {
     if (_status == ConnectionStatus.simulating) {
-      _currentData = _currentData.copyWith(kp: kp, ki: ki, kd: kd);
-      notifyListeners();
+      _applyPidLocal(axis, kp, ki, kd);
       return true;
     }
-
-    final success = await _espService.updatePid(_espIp, kp, ki, kd);
-    if (success) {
-      _currentData = _currentData.copyWith(kp: kp, ki: ki, kd: kd);
-      notifyListeners();
-      return true;
-    }
-    return false;
+    final success = await _espService.updatePid(_espIp, axis, kp, ki, kd);
+    if (success) _applyPidLocal(axis, kp, ki, kd);
+    return success;
   }
 
-  // Update PID locally (without sending to ESP32)
-  void updatePidLocal(double kp, double ki, double kd) {
-    _currentData = _currentData.copyWith(kp: kp, ki: ki, kd: kd);
+  void _applyPidLocal(String axis, double kp, double ki, double kd) {
+    if (axis == 'h') {
+      _currentData = _currentData.copyWith(kpH: kp, kiH: ki, kdH: kd);
+    } else {
+      _currentData = _currentData.copyWith(kpV: kp, kiV: ki, kdV: kd);
+    }
     notifyListeners();
   }
 
-  // Send Manual Servo Adjust Commands
+  void updatePidLocal(String axis, double kp, double ki, double kd) {
+    _applyPidLocal(axis, kp, ki, kd);
+  }
+
+  // ── Manual Control ─────────────────────────────────────────────────────────────
   Future<void> sendManualCommand(String direction) async {
     if (_currentData.mode != 'Manual') return;
 
     if (_status == ConnectionStatus.simulating) {
-      double step = 5.0;
+      double step = 2.0;
       double newX = _currentData.servoX;
       double newY = _currentData.servoY;
+      
+      if (direction == 'left') {
+        newX = (newX - step).clamp(0.0, 180.0);
+      } else if (direction == 'right') {
+        newX = (newX + step).clamp(0.0, 180.0);
+      } else if (direction == 'up') {
+        newY = (newY + step).clamp(30.0, 130.0);
+      } else if (direction == 'down') {
+        newY = (newY - step).clamp(30.0, 130.0);
+      } else if (direction == 'upleft' || direction == 'up_left') {
+        newX = (newX - step).clamp(0.0, 180.0);
+        newY = (newY + step).clamp(30.0, 130.0);
+      } else if (direction == 'upright' || direction == 'up_right') {
+        newX = (newX + step).clamp(0.0, 180.0);
+        newY = (newY + step).clamp(30.0, 130.0);
+      } else if (direction == 'downleft' || direction == 'down_left') {
+        newX = (newX - step).clamp(0.0, 180.0);
+        newY = (newY - step).clamp(30.0, 130.0);
+      } else if (direction == 'downright' || direction == 'down_right') {
+        newX = (newX + step).clamp(0.0, 180.0);
+        newY = (newY - step).clamp(30.0, 130.0);
+      }
 
-      if (direction == 'left') newX = max(0, newX - step);
-      if (direction == 'right') newX = min(180, newX + step);
-      if (direction == 'up') newY = min(180, newY + step);
-      if (direction == 'down') newY = max(0, newY - step);
+      _currentData = _currentData.copyWith(
+        servoX: double.parse(newX.toStringAsFixed(1)),
+        servoY: double.parse(newY.toStringAsFixed(1)),
+      );
+      notifyListeners();
+      return;
+    }
+    await _espService.sendManualCommand(_espIp, direction);
+  }
 
-      _currentData = _currentData.copyWith(servoX: newX, servoY: newY);
+  Future<void> sendManualPositions(double servoX, double servoY) async {
+    if (_currentData.mode != 'Manual') return;
+
+    final targetX = servoX.clamp(0.0, 180.0);
+    final targetY = servoY.clamp(30.0, 130.0);
+
+    if (_status == ConnectionStatus.simulating) {
+      _currentData = _currentData.copyWith(
+        servoX: double.parse(targetX.toStringAsFixed(1)),
+        servoY: double.parse(targetY.toStringAsFixed(1)),
+      );
       notifyListeners();
       return;
     }
 
-    await _espService.sendManualCommand(_espIp, direction);
+    final success = await _espService.sendManualPositions(_espIp, targetX, targetY);
+    if (success) {
+      _currentData = _currentData.copyWith(
+        servoX: double.parse(targetX.toStringAsFixed(1)),
+        servoY: double.parse(targetY.toStringAsFixed(1)),
+      );
+      notifyListeners();
+    }
   }
 
-  // Toggle Mock Simulation Mode
+  void updateServoPositionLocal(double servoX, double servoY) {
+    if (_currentData.mode != 'Manual') return;
+    
+    _currentData = _currentData.copyWith(
+      servoX: double.parse(servoX.clamp(0.0, 180.0).toStringAsFixed(1)),
+      servoY: double.parse(servoY.clamp(30.0, 130.0).toStringAsFixed(1)),
+    );
+    notifyListeners();
+  }
+
+  // ── Simulation ────────────────────────────────────────────────────────────────
   void toggleSimulation() {
     if (_status == ConnectionStatus.simulating) {
       stopSimulation();
@@ -211,39 +447,29 @@ class SensorProvider with ChangeNotifier {
     }
   }
 
-  // Start simulation loop
   void startSimulation() {
     disconnect();
     _status = ConnectionStatus.simulating;
     _history.clear();
+    _historyTimestamps.clear();
     _currentData = SensorModel(
-      ldr1: 500,
-      ldr2: 500,
-      ldr3: 500,
-      ldr4: 500,
-      servoX: 90.0,
-      servoY: 90.0,
-      kp: 1.5,
-      ki: 0.3,
-      kd: 0.7,
+      ldr1: 500, ldr2: 500, ldr3: 500, ldr4: 500,
+      servoX: 90.0, servoY: 75.0,
+      kpH: 1.5, kiH: 0.3, kdH: 0.7,
+      kpV: 1.2, kiV: 0.2, kdV: 0.5,
       mode: 'Auto',
-      voltage: 12.0,
-      current: 1.0,
-      power: 12.0,
+      voltage: 12.0, current: 1.0, power: 12.0,
+      lastErrorX: 0.0, lastErrorY: 0.0,
     );
-    
     _simTime = 0.0;
     _sunAngleX = 90.0;
-    _sunAngleY = 90.0;
+    _sunAngleY = 75.0;
 
-    _simulationTimer = Timer.periodic(const Duration(milliseconds: 500), (timer) {
-      _tickSimulation();
-    });
-
+    _simulationTimer = Timer.periodic(
+      const Duration(milliseconds: 250), (_) => _tickSimulation());
     notifyListeners();
   }
 
-  // Stop simulation loop
   void stopSimulation() {
     _simulationTimer?.cancel();
     _simulationTimer = null;
@@ -251,98 +477,70 @@ class SensorProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  // Physics and PID simulation step
   void _tickSimulation() {
     if (_status != ConnectionStatus.simulating) return;
 
-    _simTime += 0.05;
-    
-    // Simulate a slow-moving sun path
-    // Moves back and forth across X (45 to 135 deg) and Y (30 to 150 deg)
+    _simTime += 0.25;
     _sunAngleX = 90.0 + 45.0 * sin(_simTime * 0.5);
-    _sunAngleY = 90.0 + 35.0 * cos(_simTime * 0.3);
+    _sunAngleY = 75.0 + 35.0 * cos(_simTime * 0.3);
 
     double currentX = _currentData.servoX;
     double currentY = _currentData.servoY;
 
-    if (_isTracking) {
-      if (_currentData.mode == 'Auto') {
-        // PID loop emulation: Servos move towards sun angle
-        // Step depends on Kp factor
-        double errX = _sunAngleX - currentX;
-        double errY = _sunAngleY - currentY;
-
-        double responseRate = 0.12 * _currentData.kp;
-        
-        currentX = (currentX + errX * responseRate).clamp(0.0, 180.0);
-        currentY = (currentY + errY * responseRate).clamp(0.0, 180.0);
-      }
+    if (_isTracking && _currentData.mode == 'Auto') {
+      double errX = _sunAngleX - currentX;
+      double errY = _sunAngleY - currentY;
+      currentX = (currentX + errX * 0.12 * _currentData.kpH).clamp(0.0, 180.0);
+      currentY = (currentY + errY * 0.12 * _currentData.kpV).clamp(30.0, 130.0);
     }
 
-    // Calculate LDR readings based on alignment between Servo angles and the virtual Sun position.
-    // LDR Layout:
-    // LDR1: Top-Left (TL)
-    // LDR2: Top-Right (TR)
-    // LDR3: Bottom-Left (BL)
-    // LDR4: Bottom-Right (BR)
-    
     double diffX = currentX - _sunAngleX;
     double diffY = currentY - _sunAngleY;
-
-    // Base background light
     int baseLight = 1200;
-    
-    // Sunlight addition (max 2600) decreases with alignment error
     double distSq = (diffX * diffX) + (diffY * diffY);
-    double alignmentError = sqrt(distSq);
-    double alignmentFactor = max(0.0, 1.0 - (alignmentError / 120.0)); // 1.0 = perfect alignment
+    double alignmentFactor = max(0.0, 1.0 - (sqrt(distSq) / 120.0));
 
-    // Individual LDR values based on which direction light is hitting
-    // e.g. if diffX > 0 (servos turned too far right), then left sensors (LDR1, LDR3) get less light,
-    // right sensors (LDR2, LDR4) get more light.
-    double ldr1Factor = (1.0 - (diffX / 180.0).clamp(-0.5, 0.5)) * (1.0 + (diffY / 180.0).clamp(-0.5, 0.5));
-    double ldr2Factor = (1.0 + (diffX / 180.0).clamp(-0.5, 0.5)) * (1.0 + (diffY / 180.0).clamp(-0.5, 0.5));
-    double ldr3Factor = (1.0 - (diffX / 180.0).clamp(-0.5, 0.5)) * (1.0 - (diffY / 180.0).clamp(-0.5, 0.5));
-    double ldr4Factor = (1.0 + (diffX / 180.0).clamp(-0.5, 0.5)) * (1.0 - (diffY / 180.0).clamp(-0.5, 0.5));
+    double ldr1Factor = (1.0 - (diffX / 180.0).clamp(-0.5, 0.5)) *
+        (1.0 + (diffY / 180.0).clamp(-0.5, 0.5));
+    double ldr2Factor = (1.0 + (diffX / 180.0).clamp(-0.5, 0.5)) *
+        (1.0 + (diffY / 180.0).clamp(-0.5, 0.5));
+    double ldr3Factor = (1.0 - (diffX / 180.0).clamp(-0.5, 0.5)) *
+        (1.0 - (diffY / 180.0).clamp(-0.5, 0.5));
+    double ldr4Factor = (1.0 + (diffX / 180.0).clamp(-0.5, 0.5)) *
+        (1.0 - (diffY / 180.0).clamp(-0.5, 0.5));
 
     int ldr1 = (baseLight + 2600 * alignmentFactor * ldr1Factor).round().clamp(0, 4095);
     int ldr2 = (baseLight + 2600 * alignmentFactor * ldr2Factor).round().clamp(0, 4095);
     int ldr3 = (baseLight + 2600 * alignmentFactor * ldr3Factor).round().clamp(0, 4095);
     int ldr4 = (baseLight + 2600 * alignmentFactor * ldr4Factor).round().clamp(0, 4095);
 
-    // Calculate electrical yields based on alignment
-    double maxVolt = 13.6;
-    double maxAmp = 1.45;
-    
-    // Voltage increases with light intensity (average)
     double avgLightFactor = (ldr1 + ldr2 + ldr3 + ldr4) / 16380.0;
-    double vYield = 8.0 + (maxVolt - 8.0) * alignmentFactor * avgLightFactor;
-    double aYield = maxAmp * alignmentFactor * avgLightFactor;
-    
+    double vYield = 8.0 + (13.6 - 8.0) * alignmentFactor * avgLightFactor;
+    double aYield = 1.45 * alignmentFactor * avgLightFactor;
     if (!_isTracking && _currentData.mode == 'Auto') {
-      // If tracking stopped in Auto, performance drops over time as sun moves away
       aYield *= 0.3;
       vYield *= 0.7;
     }
 
-    double voltage = double.parse((vYield).toStringAsFixed(1));
-    double current = double.parse((aYield).toStringAsFixed(2));
-    double power = double.parse((voltage * current).toStringAsFixed(1));
+    int avt = (ldr1 + ldr2) ~/ 2;
+    int avd = (ldr3 + ldr4) ~/ 2;
+    int avl = (ldr1 + ldr3) ~/ 2;
+    int avr = (ldr2 + ldr4) ~/ 2;
+    double simulatedErrorX = (avl - avr) / 4095.0;
+    double simulatedErrorY = (avt - avd) / 4095.0;
 
     _updateCurrentData(SensorModel(
-      ldr1: ldr1,
-      ldr2: ldr2,
-      ldr3: ldr3,
-      ldr4: ldr4,
+      ldr1: ldr1, ldr2: ldr2, ldr3: ldr3, ldr4: ldr4,
       servoX: double.parse(currentX.toStringAsFixed(1)),
       servoY: double.parse(currentY.toStringAsFixed(1)),
-      kp: _currentData.kp,
-      ki: _currentData.ki,
-      kd: _currentData.kd,
+      kpH: _currentData.kpH, kiH: _currentData.kiH, kdH: _currentData.kdH,
+      kpV: _currentData.kpV, kiV: _currentData.kiV, kdV: _currentData.kdV,
       mode: _currentData.mode,
-      voltage: voltage,
-      current: current,
-      power: power,
+      voltage: double.parse(vYield.toStringAsFixed(1)),
+      current: double.parse(aYield.toStringAsFixed(2)),
+      power: double.parse((vYield * aYield).toStringAsFixed(1)),
+      lastErrorX: double.parse(simulatedErrorX.toStringAsFixed(4)),
+      lastErrorY: double.parse(simulatedErrorY.toStringAsFixed(4)),
     ));
   }
 

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/sensor_provider.dart';
 import '../utils/constants.dart';
-import '../theme/app_theme.dart';
 
 class ModeCard extends StatelessWidget {
   const ModeCard({super.key});
@@ -10,7 +9,6 @@ class ModeCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Consumer<SensorProvider>(
       builder: (context, provider, child) {
@@ -93,29 +91,73 @@ class ModeCard extends StatelessWidget {
               ),
               const SizedBox(height: 16),
 
-              // Directional D-Pad Layout
+              // Directional 3x3 D-Pad Layout
               Stack(
                 alignment: Alignment.center,
                 children: [
-                  // D-Pad buttons
                   Column(
                     children: [
-                      // Up Button
-                      _buildDirectionalButton(context,
-                        icon: Icons.keyboard_arrow_up,
-                        onPressed: isManual ? () => provider.sendManualCommand('up') : null,
-                      ),
-                      const SizedBox(height: 8),
+                      // Row 1: Diagonal Up-Left, Up, Diagonal Up-Right
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          // Left Button
+                          _buildDirectionalButton(context,
+                            icon: Icons.north_west,
+                            onPressed: isManual ? () => provider.sendManualCommand('upleft') : null,
+                          ),
+                          const SizedBox(width: 8),
+                          _buildDirectionalButton(context,
+                            icon: Icons.keyboard_arrow_up,
+                            onPressed: isManual ? () => provider.sendManualCommand('up') : null,
+                          ),
+                          const SizedBox(width: 8),
+                          _buildDirectionalButton(context,
+                            icon: Icons.north_east,
+                            onPressed: isManual ? () => provider.sendManualCommand('upright') : null,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      // Row 2: Left, STOP, Right
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
                           _buildDirectionalButton(context,
                             icon: Icons.keyboard_arrow_left,
                             onPressed: isManual ? () => provider.sendManualCommand('left') : null,
                           ),
-                          const SizedBox(width: 44), // Center offset spacing
-                          // Right Button
+                          const SizedBox(width: 8),
+                          GestureDetector(
+                            onTap: isManual ? () => provider.sendManualCommand('stop') : null,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 200),
+                              width: 48,
+                              height: 48,
+                              decoration: BoxDecoration(
+                                color: isManual ? cs.error.withOpacity(0.12) : cs.onSurface.withOpacity(0.02),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: isManual ? cs.error.withOpacity(0.4) : cs.onSurface.withOpacity(0.1),
+                                  width: 1.5,
+                                ),
+                                boxShadow: isManual
+                                    ? [
+                                        BoxShadow(
+                                          color: cs.error.withOpacity(0.1),
+                                          blurRadius: 6,
+                                          spreadRadius: 1,
+                                        )
+                                      ]
+                                    : [],
+                              ),
+                              child: Icon(
+                                Icons.stop_rounded,
+                                size: 20,
+                                color: isManual ? cs.error : cs.onSurface.withOpacity(0.2),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
                           _buildDirectionalButton(context,
                             icon: Icons.keyboard_arrow_right,
                             onPressed: isManual ? () => provider.sendManualCommand('right') : null,
@@ -123,31 +165,27 @@ class ModeCard extends StatelessWidget {
                         ],
                       ),
                       const SizedBox(height: 8),
-                      // Down Button
-                      _buildDirectionalButton(context,
-                        icon: Icons.keyboard_arrow_down,
-                        onPressed: isManual ? () => provider.sendManualCommand('down') : null,
+                      // Row 3: Diagonal Down-Left, Down, Diagonal Down-Right
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          _buildDirectionalButton(context,
+                            icon: Icons.south_west,
+                            onPressed: isManual ? () => provider.sendManualCommand('downleft') : null,
+                          ),
+                          const SizedBox(width: 8),
+                          _buildDirectionalButton(context,
+                            icon: Icons.keyboard_arrow_down,
+                            onPressed: isManual ? () => provider.sendManualCommand('down') : null,
+                          ),
+                          const SizedBox(width: 8),
+                          _buildDirectionalButton(context,
+                            icon: Icons.south_east,
+                            onPressed: isManual ? () => provider.sendManualCommand('downright') : null,
+                          ),
+                        ],
                       ),
                     ],
-                  ),
-
-                  // Center Node Indicator
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: isManual ? cs.secondary.withOpacity(0.2) : cs.onSurface.withOpacity(0.04),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: isManual ? cs.secondary.withOpacity(0.5) : cs.onSurface.withOpacity(0.1),
-                        width: 1.5,
-                      ),
-                    ),
-                    child: Icon(
-                      Icons.circle,
-                      size: 8,
-                      color: isManual ? cs.secondary : cs.onSurface.withOpacity(0.2),
-                    ),
                   ),
 
                   // Overlay Lock cover for Auto mode

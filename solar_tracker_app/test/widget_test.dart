@@ -11,9 +11,12 @@ void main() {
         "ldr4": 680,
         "servoX": 60.5,
         "servoY": 45.0,
-        "kp": 1.5,
-        "ki": 0.3,
-        "kd": 0.7,
+        "kp_h": 1.5,
+        "ki_h": 0.3,
+        "kd_h": 0.7,
+        "kp_v": 1.2,
+        "ki_v": 0.2,
+        "kd_v": 0.5,
         "mode": "Auto",
         "voltage": 12.5,
         "current": 1.4,
@@ -28,9 +31,12 @@ void main() {
       expect(model.ldr4, equals(680));
       expect(model.servoX, equals(60.5));
       expect(model.servoY, equals(45.0));
-      expect(model.kp, equals(1.5));
-      expect(model.ki, equals(0.3));
-      expect(model.kd, equals(0.7));
+      expect(model.kpH, equals(1.5));
+      expect(model.kiH, equals(0.3));
+      expect(model.kdH, equals(0.7));
+      expect(model.kpV, equals(1.2));
+      expect(model.kiV, equals(0.2));
+      expect(model.kdV, equals(0.5));
       expect(model.mode, equals("Auto"));
       expect(model.voltage, equals(12.5));
       expect(model.current, equals(1.4));
@@ -44,7 +50,7 @@ void main() {
         "ldr1": "500", // parsed from string
         "ldr2": null,
         "servoX": 90, // parsed from int to double
-        "kp": "2.1", // parsed from string to double
+        "kp": "2.1", // parsed from string to double (legacy fallback)
         "mode": null,
       };
 
@@ -53,7 +59,8 @@ void main() {
       expect(model.ldr1, equals(500));
       expect(model.ldr2, equals(0));
       expect(model.servoX, equals(90.0));
-      expect(model.kp, equals(2.1));
+      expect(model.kpH, equals(2.1));
+      expect(model.kpV, equals(2.1));
       expect(model.mode, equals('Auto')); // Default fallback
     });
 

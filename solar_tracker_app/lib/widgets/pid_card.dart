@@ -4,8 +4,11 @@ import '../providers/sensor_provider.dart';
 import '../utils/constants.dart';
 import '../theme/app_theme.dart';
 
+enum PidAxis { horizontal, vertical }
+
 class PidCard extends StatefulWidget {
-  const PidCard({super.key});
+  final PidAxis axis;
+  const PidCard({super.key, required this.axis});
 
   @override
   State<PidCard> createState() => _PidCardState();
@@ -25,9 +28,7 @@ class _PidCardState extends State<PidCard> {
     // Initialize text controllers with current values from Provider
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final provider = Provider.of<SensorProvider>(context, listen: false);
-      _kpController.text = provider.currentData.kp.toString();
-      _kiController.text = provider.currentData.ki.toString();
-      _kdController.text = provider.currentData.kd.toString();
+      _loadValues(provider);
     });
   }
 
@@ -37,6 +38,19 @@ class _PidCardState extends State<PidCard> {
     _kiController.dispose();
     _kdController.dispose();
     super.dispose();
+  }
+
+  void _loadValues(SensorProvider provider) {
+    final data = provider.currentData;
+    if (widget.axis == PidAxis.horizontal) {
+      _kpController.text = data.kpH.toString();
+      _kiController.text = data.kiH.toString();
+      _kdController.text = data.kdH.toString();
+    } else {
+      _kpController.text = data.kpV.toString();
+      _kiController.text = data.kiV.toString();
+      _kdController.text = data.kdV.toString();
+    }
   }
 
   // Adjust values using +/- buttons
@@ -56,7 +70,7 @@ class _PidCardState extends State<PidCard> {
 
     if (kp == null || ki == null || kd == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter valid numeric values for PID.')),
+        const SnackBar(content: Text('Masukkan nilai numerik PID yang valid.')),
       );
       return;
     }
@@ -67,18 +81,19 @@ class _PidCardState extends State<PidCard> {
     });
 
     bool success;
+    final axisStr = widget.axis == PidAxis.horizontal ? 'h' : 'v';
     // Allow saving locally when disconnected (just update the local state)
     if (provider.status == ConnectionStatus.disconnected) {
       // Save locally — no ESP32 connection needed
-      success = await provider.updatePid(kp, ki, kd);
+      success = await provider.updatePid(axisStr, kp, ki, kd);
       // updatePid returns false for disconnected, so we handle it here
       if (!success) {
         // Force local update even when disconnected
-        provider.updatePidLocal(kp, ki, kd);
+        provider.updatePidLocal(axisStr, kp, ki, kd);
         success = true;
       }
     } else {
-      success = await provider.updatePid(kp, ki, kd);
+      success = await provider.updatePid(axisStr, kp, ki, kd);
     }
 
     setState(() {
@@ -100,7 +115,6 @@ class _PidCardState extends State<PidCard> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final ext = Theme.of(context).extension<AppThemeExtension>()!;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Container(
       padding: const EdgeInsets.all(20),
@@ -112,46 +126,85 @@ class _PidCardState extends State<PidCard> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: ext.statusSimulating.withOpacity(0.15),
-                      borderRadius: BorderRadius.circular(10),
+              Expanded(
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: ext.statusSimulating.withOpacity(0.15),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        widget.axis == PidAxis.horizontal
+                            ? Icons.swap_horiz
+                            : Icons.swap_vert,
+                        color: ext.statusSimulating,
+                        size: 20,
+                      ),
                     ),
-                    child: Icon(
-                      Icons.tune,
-                      color: ext.statusSimulating,
-                      size: 20,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            widget.axis == PidAxis.horizontal
+                                ? 'PID Sumbu Horizontal (X)'
+                                : 'PID Sumbu Vertikal (Y)',
+                            style: TextStyle(
+                              color: cs.onSurface,
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Consumer<SensorProvider>(
+                            builder: (context, provider, child) {
+                              final data = provider.currentData;
+                              final activeText = widget.axis == PidAxis.horizontal
+                                  ? '[${data.kpH.toStringAsFixed(2)}, ${data.kiH.toStringAsFixed(2)}, ${data.kdH.toStringAsFixed(2)}]'
+                                  : '[${data.kpV.toStringAsFixed(2)}, ${data.kiV.toStringAsFixed(2)}, ${data.kdV.toStringAsFixed(2)}]';
+                              return Text(
+                                'Aktif: $activeText',
+                                style: TextStyle(
+                                  color: cs.onSurfaceVariant.withOpacity(0.6),
+                                  fontSize: 11,
+                                  fontFamily: 'monospace',
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    'PID Configuration',
-                    style: TextStyle(
-                      color: cs.onSurface,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-
-              // Read-only indicator of active settings
-              Consumer<SensorProvider>(
-                builder: (context, provider, child) {
-                  final data = provider.currentData;
-                  return Text(
-                    'Active: [${data.kp}, ${data.ki}, ${data.kd}]',
-                    style: TextStyle(
-                      color: cs.onSurfaceVariant.withOpacity(0.6),
-                      fontSize: 11,
-                      fontFamily: 'monospace',
+              
+              // Sync / Reset button
+              IconButton(
+                icon: Icon(
+                  Icons.sync,
+                  size: 20,
+                  color: cs.onSurfaceVariant.withOpacity(0.6),
+                ),
+                onPressed: () {
+                  final provider = Provider.of<SensorProvider>(context, listen: false);
+                  _loadValues(provider);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        widget.axis == PidAxis.horizontal
+                            ? 'Sinkronisasi nilai PID Horizontal berhasil'
+                            : 'Sinkronisasi nilai PID Vertikal berhasil',
+                      ),
+                      duration: const Duration(seconds: 1),
                     ),
                   );
                 },
+                tooltip: 'Sinkronisasi dengan nilai aktif',
               ),
             ],
           ),
@@ -234,7 +287,7 @@ class _PidCardState extends State<PidCard> {
               ),
               const SizedBox(height: 2),
               Text(
-                'Adjust control gain parameter',
+                'Sesuaikan gain parameter',
                 style: TextStyle(
                   color: cs.onSurface.withOpacity(0.25),
                   fontSize: 10,
@@ -329,8 +382,10 @@ class _PidCardState extends State<PidCard> {
   }
 
   String _getSaveButtonText() {
-    if (_saveStatus == 'success') return 'Saved Successfully';
-    if (_saveStatus == 'fail') return 'Failed to Save. Retry?';
-    return 'Save PID Parameters';
+    if (_saveStatus == 'success') return 'Berhasil Disimpan';
+    if (_saveStatus == 'fail') return 'Gagal Menyimpan. Coba Lagi?';
+    return widget.axis == PidAxis.horizontal
+        ? 'Simpan PID Horizontal'
+        : 'Simpan PID Vertikal';
   }
 }

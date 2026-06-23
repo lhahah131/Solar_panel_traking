@@ -9,6 +9,7 @@ import '../widgets/ldr_card.dart';
 import '../widgets/mode_card.dart';
 import '../widgets/pid_card.dart';
 import '../widgets/servo_card.dart';
+import 'pid_analysis_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -166,10 +167,47 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ),
                   ),
                   const SizedBox(width: 4),
-                  
+
                   // Connection Badge & Settings & Simulation Toggles
                   Row(
                     children: [
+                      // PID Analysis Navigation Button
+                      GestureDetector(
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const PidAnalysisScreen(),
+                          ),
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                          margin: const EdgeInsets.only(right: 8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF2563EB).withOpacity(0.10),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: const Color(0xFF2563EB).withOpacity(0.30),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.analytics_outlined,
+                                size: 14,
+                                color: Color(0xFF2563EB),
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                'PID',
+                                style: TextStyle(
+                                  color: const Color(0xFF2563EB),
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                       // Simulation Toggle Button
                       GestureDetector(
                         onTap: () => provider.toggleSimulation(),
@@ -433,7 +471,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
               const SizedBox(height: 16),
               const ModeCard(),
               const SizedBox(height: 16),
-              const PidCard(),
+              const PidCard(axis: PidAxis.horizontal),
+              const SizedBox(height: 16),
+              const PidCard(axis: PidAxis.vertical),
             ],
           ),
         ),
@@ -455,7 +495,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         const SizedBox(height: 16),
         const ModeCard(),
         const SizedBox(height: 16),
-        const PidCard(),
+        const PidCard(axis: PidAxis.horizontal),
+        const SizedBox(height: 16),
+        const PidCard(axis: PidAxis.vertical),
       ],
     );
   }

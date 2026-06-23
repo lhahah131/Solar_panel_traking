@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -6,9 +5,15 @@ class EspService {
   WebSocketChannel? _channel;
 
   // Set PID parameters on ESP32 via HTTP GET (often preferred for ESP32 simplicity)
-  Future<bool> updatePid(String ip, double kp, double ki, double kd) async {
+  Future<bool> updatePid(String ip, String axis, double kp, double ki, double kd) async {
     try {
-      final url = Uri.parse('http://$ip/api/pid?kp=$kp&ki=$ki&kd=$kd');
+      final String urlStr;
+      if (axis == 'h') {
+        urlStr = 'http://$ip/api/pid?axis=h&kp=$kp&ki=$ki&kd=$kd&kph=$kp&kih=$ki&kdh=$kd';
+      } else {
+        urlStr = 'http://$ip/api/pid?axis=v&kp=$kp&ki=$ki&kd=$kd&kpv=$kp&kiv=$ki&kdv=$kd';
+      }
+      final url = Uri.parse(urlStr);
       final response = await http.get(url).timeout(const Duration(seconds: 3));
       return response.statusCode == 200;
     } catch (_) {
@@ -31,6 +36,17 @@ class EspService {
   Future<bool> sendManualCommand(String ip, String direction) async {
     try {
       final url = Uri.parse('http://$ip/api/manual?dir=$direction');
+      final response = await http.get(url).timeout(const Duration(seconds: 3));
+      return response.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Send Manual Control Position Command to ESP32 via HTTP GET
+  Future<bool> sendManualPositions(String ip, double servoX, double servoY) async {
+    try {
+      final url = Uri.parse('http://$ip/api/manual?servoX=$servoX&servoY=$servoY');
       final response = await http.get(url).timeout(const Duration(seconds: 3));
       return response.statusCode == 200;
     } catch (_) {
